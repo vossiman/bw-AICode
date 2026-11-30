@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fix: pi-bw works as the pi binary in T3 Code
+
+- **A bare `--version` or `-v` runs in a minimal sandbox** (whole filesystem
+  read-only, no network), so a health check from `$HOME` succeeds.
+- **The wrappers refuse to start in `$HOME`, above it, or in the aicoding
+  data dir.** The start directory is writable, so that exposed the home
+  directory or the installed tools. On aicoding-managed hosts most of these
+  already failed with `Can't make symlink`.
+- **`pi-bw` adds a read-only bind for an `--extension` / `-e` file that is not
+  mounted already.** pi exited with `Extension path does not exist` for those.
+  Extension directories outside the project are still not mounted.
+
 ### Fix: wrappers start on aicoding-managed hosts
 
 - **A host without `moby/buildkit` no longer kills every wrapper.** The

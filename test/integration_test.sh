@@ -352,7 +352,94 @@ if grep -q "current/claude points outside" "$MGD_TEST_HOME/stderr"; then
 else
   fail "aicoding-managed tool binds" "out-of-tree pointer was not refused"
 fi
+mkdir -p "$MGD_TEST_HOME/home/project"
+for dir in "$MGD_TEST_HOME" "$mgd_data" "$mgd_data/current" "$mgd_data/versions/pi" "$MGD_TEST_HOME/home/project"; do
+  want=1; [[ "$dir" == */project ]] && want=0
+  sc_rc=0
+  (cd "$dir" && HOME="$MGD_TEST_HOME/home" PATH="$MGD_TEST_HOME/bin:$PATH" bash -c '
+    source "$1/bw-common.sh"; refuse_unsafe_start pi' _ "$PROJECT_DIR" 2>/dev/null) || sc_rc=$?
+  if [[ $sc_rc -eq $want ]]; then
+    ok "managed data dir: start in ${dir#"$MGD_TEST_HOME"/} gives rc=$want"
+  else
+    fail "managed data dir" "start in $dir gave rc=$sc_rc, want $want"
+  fi
+done
 rm -rf "$MGD_TEST_HOME"
+
+# ============================================================
+# Test 0g: start checks. --version works from $HOME; a session in $HOME or
+# above it is refused; a project below it is not.
+# ============================================================
+echo ""
+echo "--- start checks ---"
+
+SC_HOME="$(mktemp -d /tmp/bw-start-test-XXXXXX)"
+mkdir -p "$SC_HOME/bin" "$SC_HOME/project"
+ln -s "$SC_HOME" "$SC_HOME/project/homelink"
+for t in pi claude opencode; do
+  printf '#!/bin/sh\necho "%s $*"\n{ echo x > "$HOME/wrote"; } 2>/dev/null || :\n' "$t" > "$SC_HOME/bin/$t"
+done
+chmod +x "$SC_HOME/bin/"*
+for t in pi claude opencode; do
+  for flag in --version -v; do
+    if ! bwrap --ro-bind / / --unshare-all true 2>/dev/null; then
+      skip "$t-bw $flag from \$HOME" "bwrap cannot start here"
+      continue
+    fi
+    sc_out="$(cd "$SC_HOME" && HOME="$SC_HOME" PATH="$SC_HOME/bin:$PATH" "$PROJECT_DIR/$t-bw.sh" "$flag" 2>&1)" || true
+    if [[ "$sc_out" == "$t $flag" && ! -e "$SC_HOME/wrote" ]]; then
+      ok "$t-bw $flag runs from \$HOME"
+    else
+      fail "$t-bw $flag from \$HOME" "${sc_out:0:160}"
+    fi
+  done
+  for dir in "$SC_HOME" /tmp / "$SC_HOME/project/homelink"; do
+    sc_rc=0
+    sc_out="$(cd "$dir" && HOME="$SC_HOME" PATH="$SC_HOME/bin:$PATH" "$PROJECT_DIR/$t-bw.sh" --version extra 2>&1)" || sc_rc=$?
+    if [[ $sc_rc -eq 1 && "$sc_out" == *"refusing to start in"* ]]; then
+      ok "$t-bw refuses to start in ${dir/$SC_HOME/\$HOME}"
+    else
+      fail "$t-bw start in $dir" "rc=$sc_rc ${sc_out:0:160}"
+    fi
+  done
+done
+if (cd "$SC_HOME/project" && HOME="$SC_HOME" bash -c 'source "$1/bw-common.sh"; refuse_unsafe_start pi' _ "$PROJECT_DIR"); then
+  ok "a project below \$HOME is allowed"
+else
+  fail "start checks" "a project below \$HOME was refused"
+fi
+
+# ============================================================
+# Test 0h: pi extension paths from the command line
+# ============================================================
+echo ""
+echo "--- pi extension binds ---"
+
+mkdir -p "$SC_HOME/.pi" "$SC_HOME/ext dir"
+touch "$SC_HOME/ext dir/a.ts" "$SC_HOME/b.ts" "$SC_HOME/.pi/c.ts" "$SC_HOME/project/d.ts"
+ln -s "ext dir/a.ts" "$SC_HOME/link.ts"
+ln -s ../b.ts "$SC_HOME/project/planted.ts"
+ext_out="$(
+  cd "$SC_HOME/project" || exit 1
+  HOME="$SC_HOME" bash -c '
+    set -euo pipefail
+    source "$1/bw-common.sh"; shift
+    E=()
+    resolve_extension_binds E "$@"
+    printf "%s\n" "${E[@]}"
+  ' _ "$PROJECT_DIR" --mode rpc --extension "$SC_HOME/ext dir/a.ts" -e ../b.ts \
+    -e "$SC_HOME/link.ts" -e '~/b.ts' -e "$SC_HOME/ext dir" -e d.ts -e "$SC_HOME/.pi/c.ts" \
+    -e builtin:x -e npm:foo -e /nope -e "$SC_HOME" -e .. -e /run -e planted.ts -- -e /etc/hosts 2>"$SC_HOME/stderr"
+)" || true
+ext_want="$(printf '%s\n' \
+  "$SC_HOME/ext dir/a.ts" "$SC_HOME/ext dir/a.ts" "$SC_HOME/b.ts" "$SC_HOME/b.ts" \
+  "$SC_HOME/ext dir/a.ts" "$SC_HOME/link.ts" "$SC_HOME/b.ts" "$SC_HOME/b.ts")"
+if [[ "$ext_out" == "$ext_want" && "$(grep -c 'skipping extension' "$SC_HOME/stderr")" == 4 ]]; then
+  ok "extension binds: files, relative, ~ and symlinks; directories, project, ~/.pi and packages left out"
+else
+  fail "pi extension binds" "got: $(tr '\n' '|' <<< "$ext_out")"
+fi
+rm -rf "$SC_HOME"
 
 # ============================================================
 # Test 0d: docs must not claim behaviour the code does not have
