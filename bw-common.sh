@@ -130,7 +130,75 @@ add_managed_tool_binds() {
     return 0
   fi
   _mbinds+=("ro $release")
+  # A start directory that contains the link already shows it, and bwrap
+  # refuses to create one over it. The live pointer is used unpinned there.
+  case "$current" in "${STARTDIR%/}"/*) return 0 ;; esac
   _margs+=(--symlink "$release" "$current")
+}
+
+# --- Start checks ---
+# Callers such as T3 Code health-check a wrapper with a bare `--version` from
+# $HOME. That needs no sandbox, so run the tool directly.
+# Usage: exec_version_probe tool "$@"
+exec_version_probe() {
+  local tool=$1
+  shift
+  if [[ $# -eq 1 && ( "$1" == --version || "$1" == -v ) ]]; then
+    exec "$tool" "$1"
+  fi
+}
+
+# The start directory is bound read-write, so starting in $HOME (or above it)
+# would expose every dotfile and credential. Refuse instead.
+refuse_home_start() {
+  local start home
+  start="$(pwd -P)"
+  home="$(readlink -f "$HOME")"
+  if [[ "$start" == "$home" || "$home" == "${start%/}"/* ]]; then
+    echo "Error: refusing to start in $STARTDIR: it would make all of $HOME writable. Start in a project directory." >&2
+    exit 1
+  fi
+}
+
+# --- pi extension files ---
+# pi loads `--extension PATH` / `-e PATH` from anywhere on the host, so collect
+# PATH for a read-only bind. Output is a flat list of (target dest) pairs:
+# target is fully resolved, dest is the path pi will open. Package sources and
+# missing paths are left for pi to handle, and paths in the project or ~/.pi
+# are bound already. /, $HOME and its ancestors are refused.
+# Usage: resolve_extension_binds OUT_ARRAY "$@"
+resolve_extension_binds() {
+  local -n _reb_out=$1
+  shift
+  local path dest target home
+  home="$(readlink -f "$HOME")"
+  while (( $# )); do
+    case "$1" in
+      --) return 0 ;;
+      --extension|-e) ;;
+      *) shift; continue ;;
+    esac
+    shift
+    (( $# )) || return 0
+    path=$1
+    shift
+    case "$path" in
+      "~/"*) path="$HOME/${path#"~/"}" ;;
+      /*) ;;
+      *) path="$STARTDIR/$path" ;;
+    esac
+    [[ -e "$path" ]] || continue
+    dest="$(realpath -ms -- "$path")"
+    target="$(readlink -f -- "$path")" || continue
+    case "$dest" in
+      "$STARTDIR"|"$STARTDIR"/*|"$HOME/.pi"|"$HOME/.pi"/*) continue ;;
+    esac
+    if [[ ! -f "$target" && ! -d "$target" ]] || [[ "$home" == "${target%/}" || "$home" == "${target%/}"/* ]]; then
+      echo "[bw] ⚠ skipping extension outside allowed scope: $path -> $target" >&2
+      continue
+    fi
+    _reb_out+=("$target" "$dest")
+  done
 }
 
 # --- Symlink target resolution ---

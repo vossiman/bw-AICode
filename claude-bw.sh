@@ -7,6 +7,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 source "$SCRIPT_DIR/bw-common.sh"
+exec_version_probe claude "$@"
+refuse_home_start
 parse_bw_flags "$@"
 
 # Load sensitive file deny patterns (unless --no-deny-files)

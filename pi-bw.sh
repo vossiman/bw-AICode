@@ -17,6 +17,8 @@ if ! PI_BIN="$(command -v pi)"; then
   exit 1
 fi
 PI_BIN_DIR="$(dirname "$PI_BIN")"
+exec_version_probe "$PI_BIN" "$@"
+refuse_home_start
 
 # pi is a node script, and an aicoding launcher in ~/.local/bin does not put
 # node on PATH. Mount the host's node and put it ahead of the system paths so
@@ -91,6 +93,14 @@ build_bwrap_args OVERLAY_BINDS BWRAP_OVERLAY_ARGS
 # spaces would be mangled by build_bwrap_args.
 for target in "${PI_SYMLINK_TARGETS[@]}"; do
   BWRAP_ARGS+=(--ro-bind "$target" "$target")
+done
+
+# Extension files named on the command line. Bound after the tmpfs mounts so
+# paths under /tmp work, and as explicit args for the same whitespace reason.
+PI_EXTENSION_BINDS=()
+resolve_extension_binds PI_EXTENSION_BINDS "${BW_TOOL_ARGS[@]}"
+for (( i = 0; i < ${#PI_EXTENSION_BINDS[@]}; i += 2 )); do
+  BWRAP_OVERLAY_ARGS+=(--ro-bind "${PI_EXTENSION_BINDS[i]}" "${PI_EXTENSION_BINDS[i+1]}")
 done
 
 BWRAP_CMD=(
