@@ -130,48 +130,64 @@ add_managed_tool_binds() {
     return 0
   fi
   _mbinds+=("ro $release")
-  # A start directory that contains the link already shows it, and bwrap
-  # refuses to create one over it. The live pointer is used unpinned there.
-  case "$current" in "${STARTDIR%/}"/*) return 0 ;; esac
   _margs+=(--symlink "$release" "$current")
 }
 
 # --- Start checks ---
 # Callers such as T3 Code health-check a wrapper with a bare `--version` from
-# $HOME. That needs no sandbox, so run the tool directly.
+# $HOME. Run that in a minimal sandbox instead of the project one: the whole
+# filesystem read-only, no network, and no runtime sockets. opencode opens a
+# log file even for --version, so XDG state goes to the private tmpfs.
 # Usage: exec_version_probe tool "$@"
 exec_version_probe() {
-  local tool=$1
+  local tool=$1 bin
   shift
-  if [[ $# -eq 1 && ( "$1" == --version || "$1" == -v ) ]]; then
-    exec "$tool" "$1"
-  fi
+  [[ $# -eq 1 && ( "$1" == --version || "$1" == -v ) ]] || return 0
+  bin="$(command -v "$tool")" || { echo "Error: $tool not found in PATH" >&2; exit 1; }
+  exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --unshare-all \
+    --setenv XDG_DATA_HOME /run/probe --setenv XDG_STATE_HOME /run/probe \
+    --setenv XDG_CACHE_HOME /run/probe --setenv XDG_CONFIG_HOME /run/probe \
+    --die-with-parent --chdir / "$(realpath -s -- "$bin")" "$1"
 }
 
-# The start directory is bound read-write, so starting in $HOME (or above it)
-# would expose every dotfile and credential. Refuse instead.
-refuse_home_start() {
-  local start home
+# The start directory is bound read-write. Refuse one that would expose every
+# dotfile and credential ($HOME or above), or that would let a session change
+# which release the host's aicoding launcher runs (the aicoding data dir).
+# Usage: refuse_unsafe_start tool
+refuse_unsafe_start() {
+  local tool=$1 start home launcher current data
   start="$(pwd -P)"
   home="$(readlink -f "$HOME")"
-  if [[ "$start" == "$home" || "$home" == "${start%/}"/* ]]; then
+  if [[ "$home/" == "${start%/}"/* ]]; then
     echo "Error: refusing to start in $STARTDIR: it would make all of $HOME writable. Start in a project directory." >&2
     exit 1
   fi
+  launcher="$(command -v "$tool")" || return 0
+  [[ -f "$launcher" ]] || return 0
+  grep -qx '# Managed by aicoding immutable runtime\.' "$launcher" || return 0
+  current="$(sed -n 's/^current=//p' "$launcher" | head -n 1)"
+  [[ "$current" == /* ]] || return 0
+  data="$(readlink -f "$(dirname "$(dirname "$current")")")" || return 0
+  case "$data/" in "$start"/*) ;; *)
+    case "$start/" in "$data"/current/*|"$data"/versions/*) ;; *) return 0 ;; esac
+  esac
+  echo "Error: refusing to start in $STARTDIR: it would make aicoding's installed tools writable. Start in a project directory." >&2
+  exit 1
 }
 
 # --- pi extension files ---
 # pi loads `--extension PATH` / `-e PATH` from anywhere on the host, so collect
 # PATH for a read-only bind. Output is a flat list of (target dest) pairs:
 # target is fully resolved, dest is the path pi will open. Package sources and
-# missing paths are left for pi to handle, and paths in the project or ~/.pi
-# are bound already. /, $HOME and its ancestors are refused.
+# missing paths are left for pi to handle. Regular files only: a directory
+# mount could cover the project or expose host sockets. Paths in the project
+# or ~/.pi are bound already, and a symlink there is deliberately not followed,
+# because an earlier session could have planted it.
 # Usage: resolve_extension_binds OUT_ARRAY "$@"
 resolve_extension_binds() {
   local -n _reb_out=$1
   shift
-  local path dest target home
-  home="$(readlink -f "$HOME")"
+  local path dest target
   while (( $# )); do
     case "$1" in
       --) return 0 ;;
@@ -187,14 +203,14 @@ resolve_extension_binds() {
       /*) ;;
       *) path="$STARTDIR/$path" ;;
     esac
-    [[ -e "$path" ]] || continue
     dest="$(realpath -ms -- "$path")"
-    target="$(readlink -f -- "$path")" || continue
+    [[ -e "$dest" ]] || continue
+    target="$(readlink -f -- "$dest")" || continue
     case "$dest" in
       "$STARTDIR"|"$STARTDIR"/*|"$HOME/.pi"|"$HOME/.pi"/*) continue ;;
     esac
-    if [[ ! -f "$target" && ! -d "$target" ]] || [[ "$home" == "${target%/}" || "$home" == "${target%/}"/* ]]; then
-      echo "[bw] ⚠ skipping extension outside allowed scope: $path -> $target" >&2
+    if [[ ! -f "$target" ]]; then
+      echo "[bw] ⚠ skipping extension that is not a regular file: $path" >&2
       continue
     fi
     _reb_out+=("$target" "$dest")

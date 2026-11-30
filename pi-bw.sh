@@ -18,7 +18,7 @@ if ! PI_BIN="$(command -v pi)"; then
 fi
 PI_BIN_DIR="$(dirname "$PI_BIN")"
 exec_version_probe "$PI_BIN" "$@"
-refuse_home_start
+refuse_unsafe_start pi
 
 # pi is a node script, and an aicoding launcher in ~/.local/bin does not put
 # node on PATH. Mount the host's node and put it ahead of the system paths so

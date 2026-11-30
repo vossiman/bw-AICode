@@ -4,16 +4,15 @@
 
 ### Fix: pi-bw works as the pi binary in T3 Code
 
-- **A bare `--version` or `-v` runs the tool directly, without the sandbox**,
-  so a health check from `$HOME` succeeds.
-- **The wrappers refuse to start in `$HOME` or a directory above it.** The
-  start directory is writable, so that exposed the whole home directory. On
-  aicoding-managed hosts it already failed with `Can't make symlink`.
-- **A start directory that contains the aicoding data dir no longer fails**
-  on the `current/<tool>` symlink.
-- **`pi-bw` mounts paths passed with `--extension` / `-e` read-only.** pi
-  exited with `Extension path does not exist` for anything outside the
-  project.
+- **A bare `--version` or `-v` runs in a minimal sandbox** (whole filesystem
+  read-only, no network), so a health check from `$HOME` succeeds.
+- **The wrappers refuse to start in `$HOME`, above it, or in the aicoding
+  data dir.** The start directory is writable, so that exposed the home
+  directory or the installed tools. On aicoding-managed hosts most of these
+  already failed with `Can't make symlink`.
+- **`pi-bw` adds a read-only bind for an `--extension` / `-e` file that is not
+  mounted already.** pi exited with `Extension path does not exist` for those.
+  Extension directories outside the project are still not mounted.
 
 ### Fix: wrappers start on aicoding-managed hosts
 
